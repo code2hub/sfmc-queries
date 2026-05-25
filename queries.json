@@ -1,0 +1,246 @@
+{
+  "metadata": {
+    "version": "1.0",
+    "last_updated": "2026-05-25",
+    "source": "https://dataviews.io",
+    "description": "SFMC SQL query examples organized by data view category",
+    "total_queries": 24,
+    "total_categories": 6
+  },
+  "categories": [
+    {
+      "name": "_Sent",
+      "description": "Tracking of sent messages — records every email sent through the system",
+      "icon": "📤",
+      "queries": [
+        {
+          "id": "sent-001",
+          "title": "Basic Sent Report (Last 7 Days)",
+          "description": "Retrieve all sent records for the past week with subscriber and job details",
+          "sql": "SELECT\n    s.SubscriberKey,\n    s.EventDate,\n    s.JobID,\n    s.BatchID,\n    s.TriggeredSendCustomerKey\nFROM _Sent s\nWHERE s.EventDate >= DATEADD(day, -7, GETDATE())\nORDER BY s.EventDate DESC",
+          "tags": ["sent", "basic", "date-range", "weekly"],
+          "notes": "Useful for daily send volume monitoring. Add TriggeredSendCustomerKey to filter by specific triggered send."
+        },
+        {
+          "id": "sent-002",
+          "title": "Sent Volume by Job",
+          "description": "Count of sent emails grouped by job for the last 30 days",
+          "sql": "SELECT\n    j.JobID,\n    j.EmailName,\n    j.EmailSubject,\n    j.FromName,\n    COUNT(s.SubscriberKey) AS SentCount\nFROM _Sent s\nJOIN _Job j ON s.JobID = j.JobID\nWHERE s.EventDate >= DATEADD(day, -30, GETDATE())\nGROUP BY j.JobID, j.EmailName, j.EmailSubject, j.FromName\nORDER BY SentCount DESC",
+          "tags": ["sent", "volume", "job", "aggregate", "monthly"],
+          "notes": "Join with _Job to get email name and subject. Useful for campaign volume comparison."
+        },
+        {
+          "id": "sent-003",
+          "title": "Triggered Send Performance",
+          "description": "Monitor triggered send volume by customer key",
+          "sql": "SELECT\n    s.TriggeredSendCustomerKey,\n    MIN(s.EventDate) AS FirstSent,\n    MAX(s.EventDate) AS LastSent,\n    COUNT(s.SubscriberKey) AS TotalSent,\n    COUNT(DISTINCT s.SubscriberKey) AS UniqueSubscribers\nFROM _Sent s\nWHERE s.TriggeredSendCustomerKey IS NOT NULL\n    AND s.EventDate >= DATEADD(day, -30, GETDATE())\nGROUP BY s.TriggeredSendCustomerKey\nORDER BY TotalSent DESC",
+          "tags": ["sent", "triggered-send", "performance", "unique"],
+          "notes": "Identify which triggered sends have the highest volume. Null TriggeredSendCustomerKey means it was a user-initiated send."
+        },
+        {
+          "id": "sent-004",
+          "title": "Sends by Day of Week",
+          "description": "Analyze send patterns by day of week for capacity planning",
+          "sql": "SELECT\n    DATENAME(dw, s.EventDate) AS DayOfWeek,\n    DATEPART(dw, s.EventDate) AS DayNumber,\n    COUNT(s.SubscriberKey) AS TotalSent,\n    COUNT(DISTINCT s.JobID) AS TotalJobs\nFROM _Sent s\nWHERE s.EventDate >= DATEADD(month, -3, GETDATE())\nGROUP BY DATENAME(dw, s.EventDate), DATEPART(dw, s.EventDate)\nORDER BY DayNumber",
+          "tags": ["sent", "pattern", "day-of-week", "capacity"],
+          "notes": "Helps identify peak send days. DayNumber: 1=Sunday, 2=Monday, ..., 7=Saturday (US default)."
+        }
+      ]
+    },
+    {
+      "name": "_Open",
+      "description": "Tracking of email opens — records when subscribers open emails",
+      "icon": "👁️",
+      "queries": [
+        {
+          "id": "open-001",
+          "title": "Unique Opens by Campaign (Last 30 Days)",
+          "description": "Count unique and total opens per job for campaign performance comparison",
+          "sql": "SELECT\n    j.JobID,\n    j.EmailName,\n    j.EmailSubject,\n    COUNT(DISTINCT o.SubscriberKey) AS UniqueOpens,\n    COUNT(o.SubscriberKey) AS TotalOpens,\n    CAST(COUNT(DISTINCT o.SubscriberKey) AS FLOAT) / NULLIF(s.TotalSent, 0) * 100 AS UniqueOpenRate\nFROM _Open o\nJOIN _Job j ON o.JobID = j.JobID\nLEFT JOIN (\n    SELECT JobID, COUNT(SubscriberKey) AS TotalSent\n    FROM _Sent\n    GROUP BY JobID\n) s ON o.JobID = s.JobID\nWHERE o.EventDate >= DATEADD(day, -30, GETDATE())\nGROUP BY j.JobID, j.EmailName, j.EmailSubject, s.TotalSent\nORDER BY UniqueOpens DESC",
+          "tags": ["open", "unique", "campaign", "rate", "aggregate"],
+          "notes": "UniqueOpenRate = (UniqueOpens / TotalSent) * 100. Uses LEFT JOIN to include jobs with no sends recorded."
+        },
+        {
+          "id": "open-002",
+          "title": "Subscribers Who Never Opened",
+          "description": "Find subscribers who received but never opened emails in a period",
+          "sql": "SELECT\n    s.SubscriberKey,\n    COUNT(s.JobID) AS EmailsReceived,\n    MAX(s.EventDate) AS LastSendDate\nFROM _Sent s\nWHERE s.EventDate >= DATEADD(day, -90, GETDATE())\n    AND s.SubscriberKey NOT IN (\n        SELECT DISTINCT SubscriberKey\n        FROM _Open\n        WHERE EventDate >= DATEADD(day, -90, GETDATE())\n    )\nGROUP BY s.SubscriberKey\nHAVING COUNT(s.JobID) >= 5\nORDER BY EmailsReceived DESC",
+          "tags": ["open", "engagement", "inactive", "never-opened"],
+          "notes": "Identifies disengaged subscribers who received 5+ emails but never opened any. Consider re-engagement campaign or suppression."
+        },
+        {
+          "id": "open-003",
+          "title": "Open Rate by Email Client",
+          "description": "Breakdown of opens by email client/device type",
+          "sql": "SELECT\n    o.Client\\_Name AS EmailClient,\n    o.Client\\_Type AS ClientType,\n    o.OperatingSystem,\n    COUNT(o.SubscriberKey) AS OpenCount,\n    COUNT(DISTINCT o.SubscriberKey) AS UniqueSubscribers\nFROM _Open o\nWHERE o.EventDate >= DATEADD(day, -30, GETDATE())\n    AND o.Client\\_Name IS NOT NULL\nGROUP BY o.Client\\_Name, o.Client\\_Type, o.OperatingSystem\nORDER BY OpenCount DESC",
+          "tags": ["open", "client", "device", "breakdown"],
+          "notes": "Client_Name values: 'Gmail', 'Outlook', 'Apple Mail', 'Yahoo Mail', etc. Client_Type: 'Webmail', 'Desktop', 'Mobile'. Useful for optimizing email design."
+        },
+        {
+          "id": "open-004",
+          "title": "Time-to-Open Analysis",
+          "description": "Average time between send and first open",
+          "sql": "SELECT\n    j.EmailName,\n    AVG(DATEDIFF(minute, s.EventDate, o.FirstOpen)) / 60.0 AS AvgHoursToOpen,\n    COUNT(o.SubscriberKey) AS TotalOpens\nFROM (\n    SELECT JobID, SubscriberKey, MIN(EventDate) AS FirstOpen\n    FROM _Open\n    GROUP BY JobID, SubscriberKey\n) o\nJOIN _Sent s ON o.JobID = s.JobID AND o.SubscriberKey = s.SubscriberKey\nJOIN _Job j ON o.JobID = j.JobID\nWHERE s.EventDate >= DATEADD(day, -30, GETDATE())\nGROUP BY j.EmailName\nORDER BY AvgHoursToOpen",
+          "tags": ["open", "timing", "analysis", "engagement"],
+          "notes": "Lower AvgHoursToOpen indicates higher engagement. Use this to optimize send time strategies."
+        }
+      ]
+    },
+    {
+      "name": "_Click",
+      "description": "Tracking of link clicks — records when subscribers click links in emails",
+      "icon": "🔗",
+      "queries": [
+        {
+          "id": "click-001",
+          "title": "Top Clicked Links (Last 30 Days)",
+          "description": "Find the most clicked links across all sends",
+          "sql": "SELECT\n    c.LinkName,\n    c.LinkContent,\n    c.JobID,\n    j.EmailName,\n    COUNT(c.SubscriberKey) AS ClickCount,\n    COUNT(DISTINCT c.SubscriberKey) AS UniqueClickers\nFROM _Click c\nJOIN _Job j ON c.JobID = j.JobID\nWHERE c.EventDate >= DATEADD(day, -30, GETDATE())\nGROUP BY c.LinkName, c.LinkContent, c.JobID, j.EmailName\nORDER BY ClickCount DESC",
+          "tags": ["click", "top-links", "popular", "aggregate"],
+          "notes": "LinkName is the alias defined in the email, LinkContent is the actual URL. Helps identify which CTAs perform best."
+        },
+        {
+          "id": "click-002",
+          "title": "Click-Through Rate (CTR) by Job",
+          "description": "Calculate CTR for each email campaign",
+          "sql": "SELECT\n    j.JobID,\n    j.EmailName,\n    j.EmailSubject,\n    s.TotalSent,\n    COALESCE(c.UniqueClickers, 0) AS UniqueClickers,\n    CAST(COALESCE(c.UniqueClickers, 0) AS FLOAT) / NULLIF(s.TotalSent, 0) * 100 AS CTR\nFROM (\n    SELECT JobID, COUNT(SubscriberKey) AS TotalSent\n    FROM _Sent\n    WHERE EventDate >= DATEADD(day, -30, GETDATE())\n    GROUP BY JobID\n) s\nJOIN _Job j ON s.JobID = j.JobID\nLEFT JOIN (\n    SELECT JobID, COUNT(DISTINCT SubscriberKey) AS UniqueClickers\n    FROM _Click\n    WHERE EventDate >= DATEADD(day, -30, GETDATE())\n    GROUP BY JobID\n) c ON s.JobID = c.JobID\nORDER BY CTR DESC",
+          "tags": ["click", "ctr", "rate", "campaign", "performance"],
+          "notes": "CTR = (UniqueClickers / TotalSent) * 100. Industry average varies by vertical (2-5% typical)."
+        },
+        {
+          "id": "click-003",
+          "title": "Click-to-Open Rate (CTOR)",
+          "description": "Measure how many unique openers also clicked (engagement quality)",
+          "sql": "SELECT\n    j.JobID,\n    j.EmailName,\n    o.UniqueOpens,\n    c.UniqueClickers,\n    CAST(c.UniqueClickers AS FLOAT) / NULLIF(o.UniqueOpens, 0) * 100 AS CTOR\nFROM (\n    SELECT JobID, COUNT(DISTINCT SubscriberKey) AS UniqueOpens\n    FROM _Open\n    WHERE EventDate >= DATEADD(day, -30, GETDATE())\n    GROUP BY JobID\n) o\nJOIN _Job j ON o.JobID = j.JobID\nLEFT JOIN (\n    SELECT JobID, COUNT(DISTINCT SubscriberKey) AS UniqueClickers\n    FROM _Click\n    WHERE EventDate >= DATEADD(day, -30, GETDATE())\n    GROUP BY JobID\n) c ON o.JobID = c.JobID\nORDER BY CTOR DESC",
+          "tags": ["click", "ctor", "engagement", "quality"],
+          "notes": "CTOR = (UniqueClickers / UniqueOpens) * 100. Higher CTOR means the email content was compelling enough to drive action after opening."
+        },
+        {
+          "id": "click-004",
+          "title": "Subscriber Click Path (Multi-Click)",
+          "description": "See the sequence of links clicked by a specific subscriber",
+          "sql": "SELECT\n    c.SubscriberKey,\n    c.EventDate,\n    j.EmailName,\n    c.LinkName,\n    c.LinkContent,\n    c.LinkOrder\nFROM _Click c\nJOIN _Job j ON c.JobID = j.JobID\nWHERE c.SubscriberKey = 'SUBSCRIBER_KEY_HERE'\n    AND c.EventDate >= DATEADD(day, -90, GETDATE())\nORDER BY c.EventDate DESC",
+          "tags": ["click", "subscriber", "path", "individual"],
+          "notes": "Replace 'SUBSCRIBER_KEY_HERE' with an actual subscriber key. LinkOrder shows the order of links in the email (1=first link)."
+        }
+      ]
+    },
+    {
+      "name": "_Bounce",
+      "description": "Tracking of bounced messages — records delivery failures",
+      "icon": "🚫",
+      "queries": [
+        {
+          "id": "bounce-001",
+          "title": "Bounce Summary by Type (Last 7 Days)",
+          "description": "Categorize bounces by type to identify delivery issues",
+          "sql": "SELECT\n    b.BounceCategory,\n    b.BounceType,\n    b.JobID,\n    j.EmailName,\n    COUNT(b.SubscriberKey) AS BounceCount\nFROM _Bounce b\nJOIN _Job j ON b.JobID = j.JobID\nWHERE b.EventDate >= DATEADD(day, -7, GETDATE())\nGROUP BY b.BounceCategory, b.BounceType, b.JobID, j.EmailName\nORDER BY BounceCount DESC",
+          "tags": ["bounce", "summary", "hard-bounce", "soft-bounce", "weekly"],
+          "notes": "BounceCategory: 'Hard Bounce' (permanent), 'Soft Bounce' (temporary), 'Other'. High hard bounce rate indicates list quality issues."
+        },
+        {
+          "id": "bounce-002",
+          "title": "Hard Bounce Detail Report",
+          "description": "Detailed view of hard bounces for list cleaning",
+          "sql": "SELECT\n    b.SubscriberKey,\n    b.EventDate,\n    b.BounceType,\n    b.SMTPCode,\n    b.SMTPReason,\n    j.EmailName,\n    j.JobID\nFROM _Bounce b\nJOIN _Job j ON b.JobID = j.JobID\nWHERE b.BounceCategory = 'Hard Bounce'\n    AND b.EventDate >= DATEADD(day, -30, GETDATE())\nORDER BY b.EventDate DESC",
+          "tags": ["bounce", "hard-bounce", "detail", "list-cleaning"],
+          "notes": "Hard bounces should be removed from active lists. SMTPCode 550 = 'User unknown' (invalid address), 552 = 'Mailbox full'."
+        },
+        {
+          "id": "bounce-003",
+          "title": "Bounce Rate by ISP/Domain",
+          "description": "Identify which email domains have the highest bounce rates",
+          "sql": "SELECT\n    RIGHT(s.EmailAddress, CHARINDEX('@', REVERSE(s.EmailAddress)) - 1) AS EmailDomain,\n    COUNT(b.SubscriberKey) AS BounceCount,\n    COUNT(s.SubscriberKey) AS TotalSent,\n    CAST(COUNT(b.SubscriberKey) AS FLOAT) / NULLIF(COUNT(s.SubscriberKey), 0) * 100 AS BounceRate\nFROM _Sent s\nLEFT JOIN _Bounce b ON s.JobID = b.JobID AND s.SubscriberKey = b.SubscriberKey\nWHERE s.EventDate >= DATEADD(day, -30, GETDATE())\n    AND s.EmailAddress LIKE '%@%.%'\nGROUP BY RIGHT(s.EmailAddress, CHARINDEX('@', REVERSE(s.EmailAddress)) - 1)\nHAVING COUNT(s.SubscriberKey) >= 100\nORDER BY BounceRate DESC",
+          "tags": ["bounce", "isp", "domain", "rate", "deliverability"],
+          "notes": "High bounce rate on specific domains may indicate ISP blocking or list quality issues. Filter for domains with 100+ sends for statistical significance."
+        },
+        {
+          "id": "bounce-004",
+          "title": "Subscribers with Repeated Soft Bounces",
+          "description": "Find subscribers who soft-bounce repeatedly (risk of becoming hard bounce)",
+          "sql": "SELECT\n    b.SubscriberKey,\n    COUNT(b.JobID) AS SoftBounceCount,\n    MIN(b.EventDate) AS FirstSoftBounce,\n    MAX(b.EventDate) AS LastSoftBounce,\n    MAX(b.SMTPReason) AS LastSMTPReason\nFROM _Bounce b\nWHERE b.BounceCategory = 'Soft Bounce'\n    AND b.EventDate >= DATEADD(day, -60, GETDATE())\nGROUP BY b.SubscriberKey\nHAVING COUNT(b.JobID) >= 3\nORDER BY SoftBounceCount DESC",
+          "tags": ["bounce", "soft-bounce", "repeated", "risk"],
+          "notes": "Subscribers with 3+ soft bounces in 60 days are at risk of becoming hard bounces. Consider temporary suppression or re-engagement."
+        }
+      ]
+    },
+    {
+      "name": "_Subscribers",
+      "description": "Subscriber status and attributes — master subscriber list",
+      "icon": "👤",
+      "queries": [
+        {
+          "id": "sub-001",
+          "title": "Subscriber Status Summary",
+          "description": "Count of subscribers by status across the entire account",
+          "sql": "SELECT\n    Status,\n    COUNT(SubscriberKey) AS SubscriberCount,\n    CAST(COUNT(SubscriberKey) AS FLOAT) / SUM(COUNT(SubscriberKey)) OVER() * 100 AS Percentage\nFROM _Subscribers\nGROUP BY Status\nORDER BY SubscriberCount DESC",
+          "tags": ["subscriber", "status", "summary", "count"],
+          "notes": "Status values: 'Active' (subscribed), 'Held' (temporarily suppressed), 'Unsubscribed', 'Bounced', 'Deleted'. Percentage shows distribution."
+        },
+        {
+          "id": "sub-002",
+          "title": "Recently Unsubscribed Subscribers",
+          "description": "Find subscribers who unsubscribed in the last 30 days",
+          "sql": "SELECT\n    SubscriberKey,\n    EmailAddress,\n    Status,\n    DateUndelinked AS UnsubscribeDate,\n    DateJoined,\n    DateHeld,\n    DateUnsubscribed\nFROM _Subscribers\nWHERE Status = 'Unsubscribed'\n    AND DateUnsubscribed >= DATEADD(day, -30, GETDATE())\nORDER BY DateUnsubscribed DESC",
+          "tags": ["subscriber", "unsubscribed", "recent", "churn"],
+          "notes": "Track unsubscribes to identify campaigns with high opt-out rates. DateUndelinked is when the subscriber was removed from lists."
+        },
+        {
+          "id": "sub-003",
+          "title": "Subscribers by Domain",
+          "description": "Breakdown of active subscribers by email domain",
+          "sql": "SELECT\n    RIGHT(EmailAddress, CHARINDEX('@', REVERSE(EmailAddress)) - 1) AS EmailDomain,\n    COUNT(SubscriberKey) AS SubscriberCount\nFROM _Subscribers\nWHERE Status = 'Active'\n    AND EmailAddress LIKE '%@%.%'\nGROUP BY RIGHT(EmailAddress, CHARINDEX('@', REVERSE(EmailAddress)) - 1)\nORDER BY SubscriberCount DESC",
+          "tags": ["subscriber", "domain", "breakdown", "active"],
+          "notes": "Identifies the most common email providers in your subscriber base. Useful for deliverability monitoring."
+        },
+        {
+          "id": "sub-004",
+          "title": "Subscriber List Growth (Monthly)",
+          "description": "Track subscriber list growth over time",
+          "sql": "SELECT\n    YEAR(DateJoined) AS JoinYear,\n    MONTH(DateJoined) AS JoinMonth,\n    DATENAME(month, DateJoined) AS MonthName,\n    COUNT(SubscriberKey) AS NewSubscribers\nFROM _Subscribers\nWHERE DateJoined >= DATEADD(year, -1, GETDATE())\nGROUP BY YEAR(DateJoined), MONTH(DateJoined), DATENAME(month, DateJoined)\nORDER BY JoinYear DESC, JoinMonth DESC",
+          "tags": ["subscriber", "growth", "monthly", "trend"],
+          "notes": "Track list growth trends. Compare against unsubscribe rates to calculate net list growth."
+        }
+      ]
+    },
+    {
+      "name": "_JourneyActivity",
+      "description": "Journey Builder activity tracking — records contacts moving through journeys",
+      "icon": "🗺️",
+      "queries": [
+        {
+          "id": "journey-001",
+          "title": "Journey Activity Summary (Last 30 Days)",
+          "description": "Summary of journey activity by version and activity type",
+          "sql": "SELECT\n    ja.JourneyName,\n    ja.VersionNumber,\n    ja.ActivityName,\n    ja.ActivityType,\n    COUNT(ja.ContactKey) AS ContactCount\nFROM _JourneyActivity ja\nWHERE ja.EventDate >= DATEADD(day, -30, GETDATE())\nGROUP BY ja.JourneyName, ja.VersionNumber, ja.ActivityName, ja.ActivityType\nORDER BY ja.JourneyName, ContactCount DESC",
+          "tags": ["journey", "activity", "summary", "volume"],
+          "notes": "Requires Journey Builder enabled MID. ActivityType values: 'Email', 'Wait', 'Split', 'Decision', 'Salesforce Data', 'Custom', etc."
+        },
+        {
+          "id": "journey-002",
+          "title": "Journey Entry and Exit Analysis",
+          "description": "Track how many contacts enter vs exit each journey",
+          "sql": "SELECT\n    ja.JourneyName,\n    ja.VersionNumber,\n    SUM(CASE WHEN ja.ActivityType = 'Goal' THEN 1 ELSE 0 END) AS GoalReached,\n    SUM(CASE WHEN ja.ActivityType = 'Wait' THEN 1 ELSE 0 END) AS WaitSteps,\n    SUM(CASE WHEN ja.ActivityType = 'Email' THEN 1 ELSE 0 END) AS EmailActivities,\n    COUNT(DISTINCT ja.ContactKey) AS TotalContacts\nFROM _JourneyActivity ja\nWHERE ja.EventDate >= DATEADD(day, -30, GETDATE())\nGROUP BY ja.JourneyName, ja.VersionNumber\nORDER BY TotalContacts DESC",
+          "tags": ["journey", "entry", "exit", "goal", "funnel"],
+          "notes": "Goal activity type indicates journey completion. Compare TotalContacts vs GoalReached to measure journey effectiveness."
+        },
+        {
+          "id": "journey-003",
+          "title": "Contact Journey Path",
+          "description": "Trace a specific contact's path through a journey",
+          "sql": "SELECT\n    ja.ContactKey,\n    ja.JourneyName,\n    ja.VersionNumber,\n    ja.ActivityName,\n    ja.ActivityType,\n    ja.EventDate\nFROM _JourneyActivity ja\nWHERE ja.ContactKey = 'CONTACT_KEY_HERE'\n    AND ja.EventDate >= DATEADD(day, -90, GETDATE())\nORDER BY ja.EventDate ASC",
+          "tags": ["journey", "contact", "path", "individual"],
+          "notes": "Replace 'CONTACT_KEY_HERE' with an actual contact key. Shows the complete path a contact took through the journey."
+        },
+        {
+          "id": "journey-004",
+          "title": "Journey Conversion Funnel",
+          "description": "Build a conversion funnel showing drop-off at each journey stage",
+          "sql": "SELECT\n    ja.JourneyName,\n    ja.ActivityName,\n    ja.ActivityType,\n    COUNT(ja.ContactKey) AS ContactsReached,\n    LAG(COUNT(ja.ContactKey)) OVER (\n        PARTITION BY ja.JourneyName, ja.VersionNumber\n        ORDER BY MIN(ja.EventDate)\n    ) AS PreviousStageContacts,\n    CAST(COUNT(ja.ContactKey) AS FLOAT) / NULLIF(\n        LAG(COUNT(ja.ContactKey)) OVER (\n            PARTITION BY ja.JourneyName, ja.VersionNumber\n            ORDER BY MIN(ja.EventDate)\n        ), 0\n    ) * 100 AS RetentionRate\nFROM _JourneyActivity ja\nWHERE ja.EventDate >= DATEADD(day, -30, GETDATE())\nGROUP BY ja.JourneyName, ja.VersionNumber, ja.ActivityName, ja.ActivityType\nORDER BY ja.JourneyName, MIN(ja.EventDate)",
+          "tags": ["journey", "funnel", "conversion", "drop-off", "retention"],
+          "notes": "RetentionRate shows what percentage of contacts moved from one stage to the next. Sharp drops indicate problematic steps."
+        }
+      ]
+    }
+  ]
+}
